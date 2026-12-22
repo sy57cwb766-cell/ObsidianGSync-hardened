@@ -5,6 +5,19 @@ import { DRIVE_FILE_FIELDS as FIELDS } from "./remote-metadata";
 
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3";
+const DRIVE_API_ORIGIN = "https://www.googleapis.com";
+const DRIVE_API_PATHS = ["/drive/v3/", "/upload/drive/v3/"];
+export type DriveRequestMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+export type DriveRequestHeader = "Range" | "Accept-Encoding" | "Content-Range" | "X-Upload-Content-Type" | "X-Upload-Content-Length";
+const DRIVE_METHODS = new Set<string>(["GET", "POST", "PATCH", "PUT", "DELETE"]);
+const DRIVE_HEADERS = new Map([
+  ["range", "Range"],
+  ["accept-encoding", "Accept-Encoding"],
+  ["content-range", "Content-Range"],
+  ["x-upload-content-type", "X-Upload-Content-Type"],
+  ["x-upload-content-length", "X-Upload-Content-Length"],
+]);
+const DRIVE_CONTENT_TYPES = ["application/json", "application/octet-stream", "multipart/related"];
 export const FOLDER_MIME = "application/vnd.google-apps.folder";
 /** Drive folders listed at the same time while scanning a tree. */
 const LIST_CONCURRENCY = 4;
@@ -76,6 +89,44 @@ export function withAllDrives(url: string): string {
   return url + (url.includes("?") ? "&" : "?") + "supportsAllDrives=true";
 }
 
+function validateDriveRequest(
+  value: string,
+  requestedMethod: string,
+  requestedHeaders: Record<string, string> | undefined,
+  requestedContentType: string | undefined
+): { method: string; headers: Record<string, string>; contentType: string | undefined } {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("GSync add-on requests must use a Google Drive API URL.");
+  }
+  if (
+    url.username || url.password || url.origin !== DRIVE_API_ORIGIN ||
+    !DRIVE_API_PATHS.some((path) => url.pathname.startsWith(path))
+  ) {
+    throw new Error("GSync add-on requests must use an allowed Google Drive API endpoint.");
+  }
+
+  const method = requestedMethod.toUpperCase();
+  if (!DRIVE_METHODS.has(method)) throw new Error("GSync add-on request method is not allowed.");
+
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(requestedHeaders ?? {})) {
+    const canonicalName = DRIVE_HEADERS.get(name.toLowerCase());
+    if (!canonicalName || typeof value !== "string" || Object.prototype.hasOwnProperty.call(headers, canonicalName)) {
+      throw new Error(`GSync add-on request header is not allowed: ${name}`);
+    }
+    headers[canonicalName] = value;
+  }
+
+  const contentType = requestedContentType?.split(";", 1)[0].trim().toLowerCase();
+  if (contentType && !DRIVE_CONTENT_TYPES.includes(contentType)) {
+    throw new Error(`GSync add-on content type is not allowed: ${requestedContentType}`);
+  }
+  return { method, headers, contentType: requestedContentType };
+}
+
 export interface FolderAccess {
   canEdit: boolean;
   inSharedDrive: boolean;
@@ -99,17 +150,25 @@ export class DriveClient {
     url: string,
     opts: { method?: string; body?: string | ArrayBuffer; contentType?: string; headers?: Record<string, string>; retry?: boolean } = {}
   ): Promise<RequestUrlResponse> {
+    const request = validateDriveRequest(url, opts.method ?? "GET", opts.headers, opts.contentType);
     url = withAllDrives(url);
     for (let attempt = 0; ; attempt++) {
       const token = await this.getToken();
       const r = await requestUrl({
         url,
-        method: opts.method ?? "GET",
+        method: request.method,
         body: opts.body,
-        contentType: opts.contentType,
-        headers: { ...opts.headers, Authorization: `Bearer ${token}` },
+        contentType: request.contentType,
+        headers: { ...request.headers, Authorization: `Bearer ${token}` },
         throw: false,
       });
+      // requestUrl exposes neither a redirect policy nor the final URL.
+      const locationHeader = Object.keys(r.headers).some((name) => name.toLowerCase() === "location");
+      const resumableUploadAck =
+        r.status === 308 && request.method === "PUT" && url.startsWith(`${UPLOAD}/`) && !locationHeader;
+      if (r.status >= 300 && r.status < 400 && !resumableUploadAck) {
+        throw new Error("Drive API redirect refused.");
+      }
       if ((r.status === 429 || r.status >= 500) && opts.retry !== false && attempt < 4) {
         await sleep(1000 * 2 ** attempt);
         continue;

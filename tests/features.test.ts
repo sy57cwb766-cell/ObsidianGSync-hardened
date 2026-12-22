@@ -396,6 +396,56 @@ test('Shared Drive support is added to Drive file calls only', () => {
   assert.ok(!isSharedDrivePath('Obsidian/Shared drives'));
 });
 
+test('DriveClient only authorizes requests to Google Drive API endpoints', async () => {
+  const { DriveClient } = await import('../src/drive');
+  let tokenCalls = 0;
+  let requestCalls = 0;
+  let responseStatus = 200;
+  let responseHeaders: Record<string, string> = {};
+  const previousRequestUrlMock = (globalThis as any).requestUrlMock;
+  (globalThis as any).requestUrlMock = async () => {
+    requestCalls++;
+    return { status: responseStatus, headers: responseHeaders, json: {}, text: '', arrayBuffer: new ArrayBuffer(0) };
+  };
+  const drive = new DriveClient(async () => { tokenCalls++; return 'token'; });
+
+  try {
+    await assert.rejects(drive.request('https://attacker.example/drive/v3/files'), /Google Drive API endpoint/);
+    await assert.rejects(drive.request('https://www.googleapis.com.attacker.example/drive/v3/files'), /Google Drive API endpoint/);
+    await assert.rejects(drive.request('http://www.googleapis.com/drive/v3/files'), /Google Drive API endpoint/);
+    await assert.rejects(drive.request('https://www.googleapis.com:8443/drive/v3/files'), /Google Drive API endpoint/);
+    await assert.rejects(drive.request('https://user:pass@www.googleapis.com/drive/v3/files'), /Google Drive API endpoint/);
+    await assert.rejects(drive.request('https://www.googleapis.com/other/v1/files'), /Google Drive API endpoint/);
+    await assert.rejects(drive.request('https://www.googleapis.com/drive/v3/files', { method: 'TRACE' }), /method is not allowed/);
+    await assert.rejects(drive.request('https://www.googleapis.com/drive/v3/files', { headers: { authorization: 'Bearer attacker' } }), /header is not allowed/);
+    await assert.rejects(drive.request('https://www.googleapis.com/drive/v3/files', { headers: { Host: 'attacker.example' } }), /header is not allowed/);
+    await assert.rejects(drive.request('https://www.googleapis.com/drive/v3/files', { contentType: 'text/html' }), /content type is not allowed/);
+    assert.equal(tokenCalls, 0);
+    assert.equal(requestCalls, 0);
+
+    await drive.request('https://www.googleapis.com/drive/v3/files');
+    await drive.request('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable');
+    await drive.request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+      method: 'POST', contentType: 'multipart/related; boundary=gsync-test',
+    });
+    assert.equal(tokenCalls, 3);
+    assert.equal(requestCalls, 3);
+
+    responseStatus = 302;
+    await assert.rejects(drive.request('https://www.googleapis.com/drive/v3/files'), /redirect refused/);
+    responseStatus = 308;
+    responseHeaders = { Range: 'bytes=0-0' };
+    await drive.request('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
+      method: 'PUT', headers: { 'Content-Range': 'bytes 1-1/2' },
+    });
+    responseHeaders = { Location: 'https://attacker.example/upload' };
+    await assert.rejects(drive.request('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', { method: 'PUT' }), /redirect refused/);
+  } finally {
+    if (previousRequestUrlMock === undefined) delete (globalThis as any).requestUrlMock;
+    else (globalThis as any).requestUrlMock = previousRequestUrlMock;
+  }
+});
+
 test('Shared Drive folders work only when the Teams add-on supplies a resolver', async () => {
   const { DriveClient } = await import('../src/drive');
   const drive = new DriveClient(async () => 'token');

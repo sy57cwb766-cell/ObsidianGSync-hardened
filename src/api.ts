@@ -1,12 +1,12 @@
 import type { RequestUrlResponse } from "obsidian";
-import type { FolderAccess } from "./drive";
+import type { DriveRequestHeader, DriveRequestMethod, FolderAccess } from "./drive";
 
 /**
  * GSync's interface for add-ons such as GSync Teams.
  * An add-on gets it with `app.plugins.getPlugin("gsync")?.api` and checks `version`.
  * Bump GSYNC_API_VERSION only for breaking changes; adding members is not breaking.
  */
-export const GSYNC_API_VERSION = 1;
+export const GSYNC_API_VERSION = 2;
 
 /** A synced folder: the whole vault (id "main", local "") or an extra folder pair. */
 export interface GSyncFolder {
@@ -18,10 +18,13 @@ export interface GSyncFolder {
 }
 
 export type DriveRequestOptions = {
-  method?: string;
+  /** Allowed Drive methods only. */
+  method?: DriveRequestMethod;
   body?: string | ArrayBuffer;
+  /** application/json, application/octet-stream, or multipart/related, optionally with parameters. */
   contentType?: string;
-  headers?: Record<string, string>;
+  /** Transfer-related headers only; Authorization and Host are managed/rejected by GSync. */
+  headers?: Partial<Record<DriveRequestHeader, string>>;
   retry?: boolean;
 };
 
@@ -35,7 +38,7 @@ export interface TeamsExtension {
 
 export interface GSyncApi {
   version: number;
-  /** Authorized Google Drive API request, using GSync's sign-in. */
+  /** Authenticated request to www.googleapis.com Drive API endpoints only. */
   request(url: string, opts?: DriveRequestOptions): Promise<RequestUrlResponse>;
   /** Resolve (and create if missing) a Drive folder path to its id. */
   ensureFolderPath(path: string): Promise<string>;
