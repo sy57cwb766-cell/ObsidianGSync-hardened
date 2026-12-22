@@ -6,7 +6,7 @@ import { DRIVE_FILE_FIELDS as FIELDS } from "./remote-metadata";
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3";
 const DRIVE_API_ORIGIN = "https://www.googleapis.com";
-const DRIVE_API_PATHS = ["/drive/v3/", "/upload/drive/v3/"];
+const DRIVE_API_PATHS = ["/drive/v3/", "/upload/"];
 export type DriveRequestMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 export type DriveRequestHeader = "Range" | "Accept-Encoding" | "Content-Range" | "X-Upload-Content-Type" | "X-Upload-Content-Length";
 const DRIVE_METHODS = new Set<string>(["GET", "POST", "PATCH", "PUT", "DELETE"]);
@@ -165,7 +165,7 @@ export class DriveClient {
       // requestUrl exposes neither a redirect policy nor the final URL.
       const locationHeader = Object.keys(r.headers).some((name) => name.toLowerCase() === "location");
       const resumableUploadAck =
-        r.status === 308 && request.method === "PUT" && url.startsWith(`${UPLOAD}/`) && !locationHeader;
+        r.status === 308 && request.method === "PUT" && new URL(url).pathname.startsWith("/upload/") && !locationHeader;
       if (r.status >= 300 && r.status < 400 && !resumableUploadAck) {
         throw new Error("Drive API redirect refused.");
       }
